@@ -1,0 +1,8 @@
+# Not in the package that Composer installs: in a project's own test run Silverstripe reads the tests of every module
+/tests export-ignore
+/.github export-ignore
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/phpcs.xml.dist export-ignore
+/phpstan.neon export-ignore
+/phpunit.xml.dist export-ignore

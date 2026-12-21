@@ -8,12 +8,21 @@ use SilverShop\Search\Typesense\TypesenseBackend;
 use SilverStripe\Dev\SapphireTest;
 use SilverStripe\Model\List\ArrayList;
 use SilverStripe\SiteConfig\SiteConfig;
+use SilverStripe\Versioned\Versioned;
 
 class TypesenseBackendTest extends SapphireTest
 {
     protected $usesDatabase = true;
 
     protected static bool $use_draft_site = true;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // The tests write draft products: search as the administrator SapphireTest logs in, previewing the draft site
+        // (a visitor finds only published products).
+        Versioned::set_stage(Versioned::DRAFT);
+    }
 
     public function testDocumentShapeStripsTagsCastsPriceAndStringifiesId(): void
     {
@@ -184,5 +193,25 @@ class TypesenseBackendTest extends SapphireTest
         $this->assertTrue($backend->supportsTypoTolerance());
         $this->assertTrue($backend->supportsSynonyms());
         $this->assertTrue($backend->supportsInstant());
+    }
+
+    public function testProductsHiddenFromSearchAreNotFoundNorIndexed(): void
+    {
+        $shown = Product::create(['Title' => 'Shown', 'BasePrice' => 1]);
+        $shown->write();
+        $hidden = Product::create(['Title' => 'Hidden', 'BasePrice' => 1, 'ShowInSearch' => false]);
+        $hidden->write();
+
+        // The engine still has the hidden product (indexed before it was unticked): the query leaves it out.
+        $backend = (new TypesenseBackend())->setClient(new FakeTypesenseClient([['document' => ['id' => (string) $hidden->ID]], ['document' => ['id' => (string) $shown->ID]]]));
+        $this->assertSame([$shown->ID], $backend->query(new SearchQuery(terms: 'x'))->hits->column('ID'));
+        $this->assertSame([$shown->ID], $backend->suggest('x')->column('ID'));
+
+        // Indexing drops it from the engine instead of adding it.
+        $fake = new FakeTypesenseClient();
+        (new TypesenseBackend())->setClient($fake)->index(ArrayList::create([$shown, $hidden]));
+        $this->assertCount(1, $fake->imported);
+        $this->assertSame((string) $shown->ID, $fake->imported[0]['id']);
+        $this->assertContains((string) $hidden->ID, $fake->deleted);
     }
 }

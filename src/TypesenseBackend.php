@@ -6,7 +6,9 @@ namespace SilverShop\Search\Typesense;
 
 use SilverShop\Page\Product;
 use SilverShop\Search\Backend\SearchBackend;
+use SilverShop\Search\Backend\SearchVisibility;
 use SilverShop\Search\Facet\FacetApplier;
+use SilverShop\Search\Query\ProductPrice;
 use SilverShop\Search\Query\SearchQuery;
 use SilverShop\Search\Query\SearchResults;
 use SilverStripe\Core\Config\Configurable;
@@ -99,10 +101,10 @@ class TypesenseBackend implements SearchBackend
         // Typesense matches the free text (typo-tolerant, ranked); facet filtering + counts reuse the framework.
         if ($query->hasTerms()) {
             $rankedIds = $this->matchIds($query->terms);
-            $base = Product::get()->filter('ID', $rankedIds ?: [0]);
+            $base = SearchVisibility::products()->filter('ID', $rankedIds ?: [0]);
         } else {
             $rankedIds = [];
-            $base = Product::get();
+            $base = SearchVisibility::products();
         }
 
         $applied = FacetApplier::apply($base, $query);
@@ -130,18 +132,30 @@ class TypesenseBackend implements SearchBackend
         $response = $this->client()->search($this->searchParams($terms, $limit));
         $ids = $this->idsFrom($response);
 
-        return $this->rankOrder(Product::get()->filter('ID', $ids ?: [0]), $ids);
+        return $this->rankOrder(SearchVisibility::products()->filter('ID', $ids ?: [0]), $ids);
     }
 
+    /**
+     * Index the products; a product unticked for "Show in search?" is dropped from the index instead (so unticking it
+     * and publishing removes it). Whether a visitor may view a product is checked per query (see {@see SearchVisibility}),
+     * because the index is shared by every visitor.
+     */
     public function index(SS_List $products): void
     {
         $documents = [];
         foreach ($products as $product) {
-            if ($product instanceof Product) {
-                $documents[] = $this->document($product);
+            if (!$product instanceof Product) {
+                continue;
             }
+            if (!$product->ShowInSearch) {
+                $this->remove((int) $product->ID);
+                continue;
+            }
+            $documents[] = $this->document($product);
         }
-        $this->client()->importDocuments($documents);
+        if ($documents) {
+            $this->client()->importDocuments($documents);
+        }
     }
 
     public function remove(int $productID): void
@@ -326,8 +340,9 @@ class TypesenseBackend implements SearchBackend
     private function applySort(DataList $products, string $sort): DataList
     {
         return match ($sort) {
-            'price_asc' => $products->sort('BasePrice', 'ASC'),
-            'price_desc' => $products->sort('BasePrice', 'DESC'),
+            // What the customer pays: the lowest variation price, else BasePrice.
+            'price_asc' => ProductPrice::sort($products, 'ASC'),
+            'price_desc' => ProductPrice::sort($products, 'DESC'),
             'newest' => $products->sort('Created', 'DESC'),
             'title' => $products->sort('Title', 'ASC'),
             default => $products,
